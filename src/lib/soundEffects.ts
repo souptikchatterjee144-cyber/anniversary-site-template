@@ -14,6 +14,7 @@ import * as Tone from "tone";
 
 class SoundEffectsEngine {
   private isInitialized = false;
+  private initialization: Promise<void> | null = null;
   private isMuted = false;
 
   // Synths
@@ -25,11 +26,9 @@ class SoundEffectsEngine {
 
   // Noise & Envelopes for Candle Breath & Firecracker
   private breathFilter: Tone.Filter | null = null;
-  private breathEnv: Tone.AmplitudeEnvelope | null = null;
-  private noiseNode: Tone.Noise | null = null;
+  private breathSynth: Tone.NoiseSynth | null = null;
 
-  private popperCrackEnv: Tone.AmplitudeEnvelope | null = null;
-  private popperNoise: Tone.Noise | null = null;
+  private popperCracks: Tone.NoiseSynth[] = [];
 
   // Master bus
   private masterGain: Tone.Gain | null = null;
@@ -55,7 +54,16 @@ class SoundEffectsEngine {
   private async initialize() {
     if (this.isInitialized) return;
 
-    this.masterGain = new Tone.Gain(0.35).toDestination();
+    if (!this.initialization) {
+      this.initialization = this.createAudioGraph().finally(() => {
+        this.initialization = null;
+      });
+    }
+    await this.initialization;
+  }
+
+  private async createAudioGraph() {
+    this.masterGain = new Tone.Gain(this.isMuted ? 0 : 0.35).toDestination();
 
     // Reverb bus for soft warm chimes
     this.reverb = new Tone.Reverb({
@@ -63,7 +71,8 @@ class SoundEffectsEngine {
       preDelay: 0.08,
       wet: 0.38,
     });
-    await this.reverb.generate();
+    await this.reverb.ready;
+    this.reverb.connect(this.masterGain);
 
     // 1. Neutral UI Click Synth (Short soft pop tick)
     this.clickSynth = new Tone.MembraneSynth({
@@ -81,7 +90,7 @@ class SoundEffectsEngine {
       envelope: { attack: 0.05, decay: 0.9, sustain: 0.15, release: 1.2 },
     });
     this.sadSynth.volume.value = -9;
-    this.sadSynth.chain(this.reverb, this.masterGain);
+    this.sadSynth.connect(this.reverb);
 
     // 3. Warm Happy Tone (Bright ascending major chime)
     this.happySynth = new Tone.PolySynth(Tone.Synth, {
@@ -89,7 +98,7 @@ class SoundEffectsEngine {
       envelope: { attack: 0.02, decay: 1.0, sustain: 0.2, release: 1.2 },
     });
     this.happySynth.volume.value = -8;
-    this.happySynth.chain(this.reverb, this.masterGain);
+    this.happySynth.connect(this.reverb);
 
     // 4. Cake Celebratory Chime Synth
     this.chimeSynth = new Tone.PolySynth(Tone.Synth, {
@@ -97,7 +106,7 @@ class SoundEffectsEngine {
       envelope: { attack: 0.02, decay: 1.4, sustain: 0.1, release: 1.8 },
     });
     this.chimeSynth.volume.value = -9;
-    this.chimeSynth.chain(this.reverb, this.masterGain);
+    this.chimeSynth.connect(this.reverb);
 
     // 5. Candle Blow Breath Synthesizer
     this.breathFilter = new Tone.Filter({
@@ -105,27 +114,24 @@ class SoundEffectsEngine {
       type: "bandpass",
       Q: 1.6,
     });
-    this.breathEnv = new Tone.AmplitudeEnvelope({
-      attack: 0.14,
-      decay: 0.55,
-      sustain: 0.05,
-      release: 0.35,
+    // Noise sources only run for their finite triggered envelopes.
+    this.breathSynth = new Tone.NoiseSynth({
+      noise: { type: "pink" },
+      envelope: { attack: 0.14, decay: 0.55, sustain: 0.05, release: 0.35 },
+      volume: -6,
     });
-    this.noiseNode = new Tone.Noise("pink").start();
-    this.noiseNode.volume.value = -6;
-    this.noiseNode.chain(this.breathFilter, this.breathEnv, this.masterGain);
+    this.breathSynth.chain(this.breathFilter, this.masterGain);
 
-    // 6. Realistic Firecracker / Party Popper Synthesizer
-    // Sharp white-noise crack transient
-    this.popperCrackEnv = new Tone.AmplitudeEnvelope({
-      attack: 0.001,
-      decay: 0.045,
-      sustain: 0,
-      release: 0.02,
+    // Separate voices allow the four short crackles to overlap safely.
+    this.popperCracks = Array.from({ length: 4 }, () => {
+      const crack = new Tone.NoiseSynth({
+        noise: { type: "white" },
+        envelope: { attack: 0.001, decay: 0.045, sustain: 0, release: 0.02 },
+        volume: 2,
+      });
+      crack.connect(this.masterGain!);
+      return crack;
     });
-    this.popperNoise = new Tone.Noise("white").start();
-    this.popperNoise.volume.value = +2;
-    this.popperNoise.chain(this.popperCrackEnv, this.masterGain);
 
     // Downward membrane pop
     this.popperMembrane = new Tone.MembraneSynth({
@@ -148,6 +154,7 @@ class SoundEffectsEngine {
     try {
       if (Tone.context.state !== "running") await Tone.start();
       await this.initialize();
+      if (this.isMuted) return;
       const now = Tone.now();
       this.clickSynth?.triggerAttackRelease("C5", "32n", now, 0.6);
     } catch (e) {
@@ -163,6 +170,7 @@ class SoundEffectsEngine {
     try {
       if (Tone.context.state !== "running") await Tone.start();
       await this.initialize();
+      if (this.isMuted) return;
       const now = Tone.now();
       const notes = [
         { note: "E4", time: 0, dur: "8n" },
@@ -185,6 +193,7 @@ class SoundEffectsEngine {
     try {
       if (Tone.context.state !== "running") await Tone.start();
       await this.initialize();
+      if (this.isMuted) return;
       const now = Tone.now();
       const notes = [
         { note: "D4", time: 0, dur: "16n" },
@@ -208,8 +217,9 @@ class SoundEffectsEngine {
     try {
       if (Tone.context.state !== "running") await Tone.start();
       await this.initialize();
+      if (this.isMuted) return;
       const now = Tone.now();
-      this.breathEnv?.triggerAttackRelease(0.55, now);
+      this.breathSynth?.triggerAttackRelease(0.55, now);
     } catch (e) {
       console.debug("Blow sound notice:", e);
     }
@@ -223,6 +233,7 @@ class SoundEffectsEngine {
     try {
       if (Tone.context.state !== "running") await Tone.start();
       await this.initialize();
+      if (this.isMuted) return;
       const now = Tone.now();
       const notes = ["D5", "F#5", "A5", "C#6", "D6", "F#6"];
       notes.forEach((note, index) => {
@@ -242,22 +253,23 @@ class SoundEffectsEngine {
     try {
       if (Tone.context.state !== "running") await Tone.start();
       await this.initialize();
+      if (this.isMuted) return;
       const now = Tone.now();
 
       // 1. Initial explosive crack + deep thump
-      this.popperCrackEnv?.triggerAttackRelease(0.04, now);
+      this.popperCracks[0]?.triggerAttackRelease(0.04, now);
       this.popperMembrane?.triggerAttackRelease("C3", "16n", now, 1.0);
 
       // 2. Immediate micro-crack burst at +35ms
-      this.popperCrackEnv?.triggerAttackRelease(0.03, now + 0.035);
+      this.popperCracks[1]?.triggerAttackRelease(0.03, now + 0.035);
       this.popperMembrane?.triggerAttackRelease("G2", "16n", now + 0.035, 0.8);
 
       // 3. Secondary trailing pop at +85ms
-      this.popperCrackEnv?.triggerAttackRelease(0.025, now + 0.085);
+      this.popperCracks[2]?.triggerAttackRelease(0.025, now + 0.085);
       this.popperMembrane?.triggerAttackRelease("Eb2", "16n", now + 0.085, 0.7);
 
       // 4. Final distant snap at +140ms
-      this.popperCrackEnv?.triggerAttackRelease(0.02, now + 0.14);
+      this.popperCracks[3]?.triggerAttackRelease(0.02, now + 0.14);
     } catch (e) {
       console.debug("Party popper notice:", e);
     }
